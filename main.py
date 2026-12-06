@@ -55,8 +55,8 @@ def mask_webhook(webhook):
 def send_msg_by_server(webhook, title, content):
     """通过企业微信群机器人 Webhook 推送 markdown 消息"""
     data = {
-        'msgtype': 'markdown',
-        'markdown': {
+        'msgtype': 'text',
+        'text': {
             'content': f'## {title}\n\n{content}'
         }
     }
