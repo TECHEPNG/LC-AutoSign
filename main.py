@@ -9,7 +9,7 @@ from requests.exceptions import RequestException
 from collections import defaultdict
 
 TOKEN_LIST = os.getenv('TOKEN_LIST', '')
-SEND_KEY_LIST = os.getenv('SEND_KEY_LIST', '')
+WEBHOOK_LIST = os.getenv('WEBHOOK_LIST', '')
 
 # 接口配置
 url = 'https://m.jlc.com/api/activity/sign/signIn?source=3'
@@ -42,16 +42,27 @@ def mask_json_customer_code(data):
         return data
 
 
+def mask_webhook(webhook):
+    """用于打印时隐藏企业微信 webhook 的 key"""
+    if 'key=' in webhook:
+        prefix, key = webhook.split('key=', 1)
+        return prefix + 'key=' + key[:4] + '****' + key[-4:]
+    return webhook[:12] + '****'
+
+
 # ======== 推送通知 ========
 
-def send_msg_by_server(send_key, title, content):
-    push_url = f'https://sctapi.ftqq.com/{send_key}.send'
+def send_msg_by_server(webhook, title, content):
+    """通过企业微信群机器人 Webhook 推送 markdown 消息"""
     data = {
-        'title': title,
-        'desp': content
+        'msgtype': 'markdown',
+        'markdown': {
+            'content': f'## {title}\n\n{content}'
+        }
     }
     try:
-        response = requests.post(push_url, data=data, timeout=15)
+        url = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=" + webhook
+        response = requests.post(url, json=data, timeout=15)
         response.raise_for_status()
         return response.json()
     except RequestException as e:
@@ -147,36 +158,36 @@ def sign_in(access_token, retries=3, backoff=10):
 def main():
     # 从 GitHub Secrets 获取配置
     AccessTokenList = [token.strip() for token in TOKEN_LIST.split(',') if token.strip()]
-    SendKeyList = [key.strip() for key in SEND_KEY_LIST.split(',') if key.strip()]
+    WebhookList = [hook.strip() for hook in WEBHOOK_LIST.split(',') if hook.strip()]
 
     # 检查配置是否为空
     if not AccessTokenList:
         print("❌ 请设置 TOKEN_LIST")
         return
 
-    if not SendKeyList:
-        print("❌ 请设置 SEND_KEY_LIST")
+    if not WebhookList:
+        print("❌ 请设置 WEBHOOK_LIST")
         return
 
     # 确保长度一致
-    min_length = min(len(AccessTokenList), len(SendKeyList))
+    min_length = min(len(AccessTokenList), len(WebhookList))
     AccessTokenList = AccessTokenList[:min_length]
-    SendKeyList = SendKeyList[:min_length]
+    WebhookList = WebhookList[:min_length]
 
     print(f"🔧 共发现 {min_length} 个账号需要签到")
 
-    # 按 SendKey 分组
+    # 按 Webhook 分组
     task_groups = defaultdict(list)
-    for access_token, send_key in zip(AccessTokenList, SendKeyList):
-        task_groups[send_key].append(access_token)
+    for access_token, webhook in zip(AccessTokenList, WebhookList):
+        task_groups[webhook].append(access_token)
 
     print(f"📊 共分为 {len(task_groups)} 个通知组")
 
     # 顺序执行签到任务
     group_results = {}
 
-    for send_key, tokens in task_groups.items():
-        print(f"\n🚀 开始处理 SendKey: {send_key[:5]}... 的 {len(tokens)} 个账号")
+    for webhook, tokens in task_groups.items():
+        print(f"\n🚀 开始处理 Webhook: {mask_webhook(webhook)} 的 {len(tokens)} 个账号")
         results = []
 
         for i, token in enumerate(tokens):
@@ -193,27 +204,27 @@ def main():
                 print(f"⏳ 等待 {wait_time} 秒后处理下一个账号...")
                 time.sleep(wait_time)
 
-        group_results[send_key] = results
+        group_results[webhook] = results
 
     # 推送通知 - 只在有获取到金豆时才发送
     print("\n📬 开始检查是否需要发送通知...")
     notification_sent = False
 
-    for send_key, results in group_results.items():
+    for webhook, results in group_results.items():
         if results:
-            content = "\n\n".join(results)
-            print(f"📤 检测到有金豆获取，准备发送通知给 SendKey: {send_key[:5]}...")
+            content = "\n".join(f"- {r}" for r in results)
+            print(f"📤 检测到有金豆获取，准备发送通知给 Webhook: {mask_webhook(webhook)}")
 
-            response = send_msg_by_server(send_key, "嘉立创签到汇总", content)
+            response = send_msg_by_server(webhook, "嘉立创签到汇总", content)
 
-            if response and response.get('code') == 0:
-                print(f"✅ 通知发送成功！消息ID: {response.get('data', {}).get('pushid', '')}")
+            if response and response.get('errcode') == 0:
+                print(f"✅ 通知发送成功！消息ID: {response.get('msgid', '')}")
                 notification_sent = True
             else:
-                error_msg = response.get('message') if response else '网络异常或推送服务无响应'
+                error_msg = response.get('errmsg') if response else '网络异常或推送服务无响应'
                 print(f"❌ 通知发送失败！错误: {error_msg}")
         else:
-            print(f"⏭️ SendKey: {send_key[:5]}... 组内无金豆获取，跳过通知")
+            print(f"⏭️ Webhook: {mask_webhook(webhook)} 组内无金豆获取，跳过通知")
 
     if not notification_sent:
         print("ℹ️ 所有账号均未获取到金豆，无通知发送")
